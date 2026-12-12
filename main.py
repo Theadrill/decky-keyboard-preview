@@ -1,15 +1,424 @@
+import json
+import os
+import threading
+import time
+import urllib.request
+
 import decky
 
+# Keyboard Preview — backend CDP injector.
+#
+# Why backend injection instead of frontend DOM code?
+# Decky frontend plugins execute in the shared JS context, while the
+# on-screen keyboard panel renders in a per-window document (Gamepad UI /
+# overlay). Page-local code in the frontend therefore never sees the
+# panel. This is the same reason theming plugins (e.g. CSS Loader) inject
+# from the backend through the DevTools protocol: backend code enumerates
+# steamwebhelper targets on 127.0.0.1:8080 and evaluates our installer in
+# every document — present and future (addScriptToEvaluateOnNewDocument).
+#
+# Coexistence with other plugins (e.g. CSS Loader themes):
+#  - We never reload/navigate any Steam page.
+#  - Our script registration is removed again on stop.
+#  - The in-page installer is guarded by a unique globalname and removes
+#    every trace of itself on uninstall.
+#  - The preview bar samples the panel's computed styles every tick, so
+#    it follows active themes instead of fighting them.
+#
+# No privileges beyond the standard plugin backend are required: the
+# DevTools endpoint is unauthenticated loopback, no files are written
+# outside the plugin settings dir, and no system services are touched.
 
-# Frontend-only plugin: all functionality lives in src/index.tsx.
-# The backend intentionally performs no privileged operations and
-# requests no "_root" flag in plugin.json.
+CDP_HTTP = "http://127.0.0.1:8080/json"
+
+INSTALLER_JS = r'''(() => {
+  if (window.__kpvInstalled) return 'already-installed';
+  window.__kpvInstalled = true;
+  var S = { buf:'', bar:null, panel:null, hooked:false, mode:'waiting...', handles:[], timer:null,
+            suppress:0, compInstance:null, origForward:null, stackFilterHits:0 };
+  function popGrapheme(s){
+    try{
+      var Seg = Intl.Segmenter;
+      var parts = Array.from(new Seg(undefined, {granularity:'grapheme'}).segment(s));
+      parts.pop();
+      return parts.map(function(x){ return x.segment; }).join('');
+    }catch(e){ return s.slice(0,-1); }
+  }
+  function apply(e){
+    if (typeof e !== 'string' || !e) return;
+    if (S.suppress > 0) return;
+    try{
+      var st = (new Error()).stack || '';
+      if (st.indexOf('OnForwardKeyEvent') >= 0){ S.stackFilterHits++; return; }
+    }catch(err){}
+    if (e === 'Backspace') S.buf = popGrapheme(S.buf);
+    else if (e === 'Enter') S.buf += '\n';
+    else if (e === 'Tab') S.buf += '\t';
+    else if (e.indexOf('Arrow') === 0) {}
+    else if (e.indexOf('VK') !== 0 && e.indexOf('SwitchKeys') !== 0) S.buf += e;
+    if (S.buf.length > 2000) S.buf = S.buf.slice(-2000);
+    render();
+  }
+  function render(){
+    if (!S.bar) return;
+    var txt = S.buf.replace(/\n/g, '\u23CE');
+    if (txt.length > 140) txt = '\u2026' + txt.slice(-139);
+    var el = S.bar.querySelector('.kpv-text'); if (el) el.textContent = txt;
+    var md = S.bar.querySelector('.kpv-mode'); if (md) md.textContent = S.mode;
+  }
+  function findPanel(){
+    var k = document.querySelector('[data-key]');
+    if (!k) return null;
+    var el = k;
+    while (el && !(el.getAttribute && el.getAttribute('role') === 'grid')) el = el.parentElement;
+    return el || k;
+  }
+  function findHookTargets(panel){
+    var out = { mgr:null, inst:null };
+    try{
+      var fk = Object.keys(panel).filter(function(k){ return k.indexOf('__reactFiber$') === 0; })[0];
+      if (!fk) return out;
+      var f = panel[fk], hops = 0;
+      while (f && hops++ < 80){
+        var sn = f.stateNode;
+        if (sn){
+          var props = sn.props || {};
+          if (!out.mgr && props.VirtualKeyboardManager) out.mgr = props.VirtualKeyboardManager;
+          if (!out.inst && typeof sn.OnForwardKeyEvent === 'function' && typeof sn.TypeKeyInternal === 'function') out.inst = sn;
+        }
+        if (!out.mgr){
+          var mp = f.memoizedProps || {};
+          if (mp.VirtualKeyboardManager) out.mgr = mp.VirtualKeyboardManager;
+        }
+        if (out.mgr && out.inst) break;
+        f = f.return;
+      }
+    }catch(e){}
+    return out;
+  }
+  function reg(sigObj, fn){
+    try{ var h = sigObj.Register(fn); if (h) S.handles.push(h); return true; }
+    catch(e){ return false; }
+  }
+  function domFallback(ev){
+    var t = ev.target;
+    while (t && !(t.getAttribute && t.getAttribute('data-key'))) t = t.parentElement;
+    if (!t) return;
+    apply(t.getAttribute('data-key'));
+  }
+  function hook(){
+    if (S.hooked || !S.panel) return;
+    var t = findHookTargets(S.panel);
+    var hookedMgr = false;
+    if (t.mgr && t.mgr.OnTextEntered){
+      hookedMgr = reg(t.mgr.OnTextEntered, apply);
+      if (hookedMgr && t.mgr.OnActiveElementChanged)
+        reg(t.mgr.OnActiveElementChanged, function(){ S.buf=''; render(); });
+    }
+    if (hookedMgr){
+      if (t.inst && !t.inst.__kpvWrapped){
+        var orig = t.inst.OnForwardKeyEvent;
+        t.inst.__kpvWrapped = true;
+        S.compInstance = t.inst; S.origForward = orig;
+        t.inst.OnForwardKeyEvent = function(){
+          S.suppress++;
+          try{ return orig.apply(this, arguments); }
+          finally{ S.suppress--; }
+        };
+      }
+      S.hooked = true; S.mode = 'manager';
+    }
+    if (!S.hooked){
+      S.panel.addEventListener('touchend', domFallback, true);
+      S.panel.addEventListener('click', domFallback, true);
+      S.hooked = true; S.mode = 'dom fallback';
+    }
+    render();
+  }
+  function syncTheme(){
+    if (!S.bar || !S.panel) return;
+    var cs = getComputedStyle(S.panel);
+    function cv(n, f){ try{ var x = cs.getPropertyValue(n).trim(); return x || f; }catch(e){ return f; } }
+    // Prefer the actually-used background (covers themes that paint the
+    // panel directly instead of via the variable); fall back to the var
+    // when the used background is transparent (e.g. gradient/image themes).
+    var usedBg = cs.backgroundColor;
+    var bgOpaque = usedBg && usedBg !== 'rgba(0, 0, 0, 0)' && usedBg !== 'transparent';
+    S.bar.style.background = bgOpaque ? usedBg : cv('--background-color', 'rgba(8,10,14,.90)');
+    S.bar.style.color = cv('--foreground-color', '#fff');
+    S.bar.style.fontFamily = cs.fontFamily;
+    S.bar.style.fontSize = cs.fontSize;
+    var caret = S.bar.querySelector('.kpv-caret');
+    if (caret) caret.style.background = cv('--key-color', '#fff');
+  }
+  function positionBar(){
+    if (!S.bar || !S.panel) return;
+    var r = S.panel.getBoundingClientRect();
+    if (!r.width){ S.bar.style.visibility = 'hidden'; return; }
+    S.bar.style.visibility = 'visible';
+    syncTheme();
+    var br = S.bar.getBoundingClientRect();
+    var bh = br.height || S.bar.offsetHeight || 30;
+    var above = r.top > window.innerHeight / 2;
+    S.bar.style.left = r.left + 'px';
+    S.bar.style.width = r.width + 'px';
+    S.bar.style.top = (above ? (r.top - bh + 1.5) : (r.bottom - 1.5)) + 'px';
+    S.bar.style.borderRadius = above ? '8px 8px 0 0' : '0 0 8px 8px';
+    S.bar.style.borderTop = 'none';
+    S.bar.style.borderBottom = 'none';
+  }
+  function ensureBar(){
+    var p = findPanel();
+    if (!p){
+      if (S.bar){ S.bar.remove(); S.bar = null; }
+      S.panel = null; S.hooked = false; S.buf = '';
+      return;
+    }
+    if (S.panel !== p){
+      S.panel = p; S.hooked = false; S.buf = '';
+      if (S.bar){ S.bar.remove(); S.bar = null; }
+    }
+    if (!S.bar){
+      var d = document.createElement('div');
+      d.id = 'kbd-preview';
+      d.innerHTML = '<span style="opacity:.55;margin-right:8px">\u270E</span><span class="kpv-text" style="white-space:nowrap"></span><span class="kpv-caret" style="display:inline-block;width:2px;height:1em;background:#fff;vertical-align:-2px;margin-left:1px"></span><span class="kpv-mode" style="position:absolute;right:8px;top:3px;font-size:9px;opacity:.45"></span>';
+      d.style.cssText = 'position:fixed;z-index:2147483647;pointer-events:none;line-height:1.5;padding:5px 10px 6px;overflow:hidden;box-sizing:border-box;backdrop-filter:blur(6px);background:rgba(8,10,14,.90);color:#fff;font-family:inherit';
+      document.body.appendChild(d);
+      S.bar = d;
+      var st = document.createElement('style');
+      st.id = 'kbd-preview-style';
+      st.textContent = '@keyframes kpvblink{0%,49%{opacity:1}50%,100%{opacity:0}}#kbd-preview .kpv-caret{animation:kpvblink 1s steps(1) infinite}';
+      document.head.appendChild(st);
+      if (window.ResizeObserver){ try{ new ResizeObserver(function(){ positionBar(); }).observe(p); }catch(e){} }
+    }
+    if (!S.hooked) hook();
+    positionBar();
+    render();
+  }
+  S.timer = setInterval(ensureBar, 350);
+  window.addEventListener('resize', positionBar);
+  window.__kpvUninstall = function(){
+    clearInterval(S.timer);
+    window.removeEventListener('resize', positionBar);
+    S.handles.forEach(function(h){ try{ if (h && h.Unregister) h.Unregister(); }catch(e){} });
+    try{
+      if (S.compInstance && S.origForward){
+        S.compInstance.OnForwardKeyEvent = S.origForward;
+        delete S.compInstance.__kpvWrapped;
+      }
+    }catch(e){}
+    if (S.bar) S.bar.remove();
+    var stEl = document.getElementById('kbd-preview-style');
+    if (stEl) stEl.remove();
+    delete window.__kpvInstalled;
+    delete window.__kpvUninstall;
+  };
+  ensureBar();
+  return 'installed';
+})()'''
+
+UNINSTALL_JS = "window.__kpvUninstall && window.__kpvUninstall()"
+
+
+class _Injector:
+    def __init__(self):
+        self._thread = None
+        self._stop = threading.Event()
+        self._lock = threading.Lock()
+        self._conns = {}  # target_id -> {"ws", "sig", "script_id", "next_id"}
+        self.enabled = False
+        self.last_error = ""
+
+    # -- settings persistence (plugin settings dir, per Decky conventions) --
+    def _settings_path(self):
+        base = getattr(decky, "DECKY_PLUGIN_SETTINGS_DIR", None) or os.path.expanduser(
+            "~/.config/decky-keyboard-preview"
+        )
+        os.makedirs(base, exist_ok=True)
+        return os.path.join(base, "settings.json")
+
+    def _load_pref(self):
+        try:
+            with open(self._settings_path()) as f:
+                return json.load(f).get("enabled", True)
+        except Exception:
+            return True
+
+    def _save_pref(self, value):
+        try:
+            with open(self._settings_path(), "w") as f:
+                json.dump({"enabled": bool(value)}, f)
+        except Exception:
+            pass
+
+    # -- lifecycle ------------------------------------------------------------
+    def start(self):
+        with self._lock:
+            if self.enabled:
+                return
+            self.enabled = True
+            self._stop.clear()
+            self._thread = threading.Thread(
+                target=self._loop, name="kbd-preview-injector", daemon=True
+            )
+            self._thread.start()
+        self._save_pref(True)
+        decky.logger.info("Keyboard Preview injector started")
+
+    def stop(self):
+        with self._lock:
+            if not self.enabled:
+                return
+            self.enabled = False
+            self._stop.set()
+        self._save_pref(False)
+        self._uninstall_all()
+        decky.logger.info("Keyboard Preview injector stopped")
+
+    def status(self):
+        with self._lock:
+            return {
+                "enabled": self.enabled,
+                "targets": len(self._conns),
+                "error": self.last_error,
+            }
+
+    # -- CDP plumbing ----------------------------------------------------------
+    def _send(self, conn, method, params=None):
+        conn["next_id"] += 1
+        mid = conn["next_id"]
+        conn["ws"].send(json.dumps({"id": mid, "method": method, "params": params or {}}))
+        while True:
+            raw = conn["ws"].recv(timeout=10)
+            msg = json.loads(raw)
+            if msg.get("id") == mid:
+                if "error" in msg:
+                    raise RuntimeError(f"{method}: {msg['error']}")
+                return msg.get("result", {})
+
+    def _inject_target(self, t):
+        from websockets.sync.client import connect as ws_connect
+
+        ws = ws_connect(t["webSocketDebuggerUrl"], open_timeout=5, close_timeout=2)
+        conn = {"ws": ws, "sig": t["id"] + "|" + t.get("url", ""), "script_id": None, "next_id": 0}
+        try:
+            self._send(conn, "Runtime.enable")
+            self._send(conn, "Page.enable")
+            r = self._send(
+                conn, "Page.addScriptToEvaluateOnNewDocument", {"source": INSTALLER_JS}
+            )
+            conn["script_id"] = r.get("identifier")
+            self._send(
+                conn,
+                "Runtime.evaluate",
+                {"expression": INSTALLER_JS, "returnByValue": True},
+            )
+        except Exception:
+            try:
+                ws.close()
+            except Exception:
+                pass
+            raise
+        with self._lock:
+            self._conns[t["id"]] = conn
+        decky.logger.info(
+            "Keyboard Preview: injected into target %s", (t.get("title") or "?")[:40]
+        )
+
+    def _uninstall_all(self):
+        with self._lock:
+            conns = list(self._conns.values())
+            self._conns.clear()
+        for conn in conns:
+            try:
+                if conn.get("script_id"):
+                    self._send(
+                        conn,
+                        "Page.removeScriptToEvaluateOnNewDocument",
+                        {"identifier": conn["script_id"]},
+                    )
+            except Exception:
+                pass
+            try:
+                self._send(
+                    conn,
+                    "Runtime.evaluate",
+                    {"expression": UNINSTALL_JS, "returnByValue": True},
+                )
+            except Exception:
+                pass
+            try:
+                conn["ws"].close()
+            except Exception:
+                pass
+
+    def _loop(self):
+        while not self._stop.is_set():
+            try:
+                with urllib.request.urlopen(CDP_HTTP, timeout=3) as resp:
+                    targets = json.load(resp)
+                alive = set()
+                for t in targets:
+                    if self._stop.is_set():
+                        break
+                    if t.get("type") != "page":
+                        continue
+                    alive.add(t["id"])
+                    sig = t["id"] + "|" + t.get("url", "")
+                    with self._lock:
+                        cur = self._conns.get(t["id"])
+                    if cur and cur["sig"] == sig:
+                        continue
+                    if cur:
+                        try:
+                            cur["ws"].close()
+                        except Exception:
+                            pass
+                        with self._lock:
+                            self._conns.pop(t["id"], None)
+                    try:
+                        self._inject_target(t)
+                    except Exception as e:
+                        self.last_error = str(e)
+                        decky.logger.warning(
+                            "Keyboard Preview inject failed for %s: %s",
+                            (t.get("title") or "?")[:40],
+                            e,
+                        )
+                with self._lock:
+                    dead = [i for i in self._conns if i not in alive]
+                    dead_conns = [self._conns.pop(i) for i in dead]
+                for c in dead_conns:
+                    try:
+                        c["ws"].close()
+                    except Exception:
+                        pass
+            except Exception as e:
+                self.last_error = str(e)
+            self._stop.wait(2.0)
+
+
+_injector = _Injector()
+
+
 class Plugin:
     async def _main(self):
-        decky.logger.info("Keyboard Preview loaded (frontend-only plugin).")
+        if _injector._load_pref():
+            _injector.start()
+        decky.logger.info("Keyboard Preview backend ready (CDP injector).")
 
     async def _unload(self):
-        decky.logger.info("Keyboard Preview unloaded.")
+        _injector.stop()
 
     async def _uninstall(self):
-        pass
+        _injector.stop()
+
+    async def get_status(self):
+        return _injector.status()
+
+    async def set_enabled(self, enabled: bool):
+        if enabled:
+            _injector.start()
+        else:
+            _injector.stop()
+        return _injector.status()

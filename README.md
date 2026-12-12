@@ -17,24 +17,48 @@ into the preview would double-count characters.
 
 ## How it works
 
+Decky frontend plugins execute in Steam's shared JS context, while the
+OSK panel renders in a per-window document (Gamepad UI / overlay).
+Page-local frontend code therefore never sees the panel — verified
+empirically on SteamOS. Like theming plugins (e.g. CSS Loader), this
+plugin does its work from the **backend**: a Python thread enumerates
+steamwebhelper's DevTools targets on `127.0.0.1:8080` and evaluates
+the preview installer in every document, present and future
+(`Page.addScriptToEvaluateOnNewDocument`). The frontend only exposes
+an enable/disable toggle and live backend status.
+
+In-page, the installer:
+
 - Hooks the `VirtualKeyboardManager`'s `OnTextEntered` signal (found
-  via the React fiber of the keyboard panel). That signal fires after
+  via the keyboard panel's React fiber). That signal fires after
   shift/caps/dead-key composition, so accented characters appear
   composed in the preview.
-- Path filter: dispatches that originate from `OnForwardKeyEvent`
-  (physical keyboard forwarded through IBus/Steam IM) are suppressed —
-  synchronously via a wrapped method, with a stack-inspection safety
-  net. Only OSK-originated typing (`TypeKeyInternal`: touch, gamepad,
-  mouse on the keys) reaches the preview.
-- The bar samples the keyboard panel's computed CSS variables
-  (`--background-color`, `--foreground-color`, `--key-*`, fonts) every
-  tick, so it follows Steam keyboard skins and Decky/CSS-Loader
-  themes indirectly. It is `pointer-events: none` and lives outside
-  the keyboard layout, so it never steals touches or triggers the
-  panel's `ResizeObserver`.
-- The buffer clears when the active text element changes. It mirrors
+- Applies a **path filter**: dispatches originating from
+  `OnForwardKeyEvent` (physical keyboard forwarded through IBus/Steam
+  IM) are suppressed. Only OSK-originated typing (`TypeKeyInternal`:
+  touch, gamepad, mouse on the keys) reaches the preview.
+- Samples the panel's computed styles every tick (used background,
+  `--foreground-color`, `--key-*`, fonts), so the bar follows Steam
+  keyboard skins and Decky/CSS-Loader themes indirectly — including
+  themes applied while the keyboard is open.
+- Clears the buffer when the active text element changes. It mirrors
   this keyboard session's typed text (not pre-existing field content,
   and not pasted text — paste bypasses the dispatch path).
+
+## Coexistence with other Decky plugins
+
+- No Steam page is ever reloaded or navigated by this plugin.
+- The injected script registration is explicitly removed again when
+  the plugin is stopped/unloaded, and the in-page installer removes
+  every trace of itself (bar, styles, hooks, wrapped methods).
+- The bar is `pointer-events: none`, lives outside the keyboard
+  layout, and uses a uniquely-named guard global, so it does not
+  interfere with CSS Loader themes or other plugins' injections.
+- The only endpoint contacted is the loopback DevTools interface of
+  the local steamwebhelper; no network access, no system files, no
+  extra privileges (the plugin requests no `_root` flag).
+- `websockets` (BSD-3-Clause) is vendored under `py_modules/` for the
+  backend's CDP client.
 
 ## Install
 
@@ -57,7 +81,7 @@ sudo systemctl restart plugin_loader
 ```bash
 pnpm i
 pnpm run build
-cp -r dist package.json plugin.json main.py README.md LICENSE ~/homebrew/plugins/decky-keyboard-preview/
+cp -r dist py_modules main.py package.json plugin.json README.md LICENSE ~/homebrew/plugins/decky-keyboard-preview/
 sudo systemctl restart plugin_loader
 ```
 
@@ -67,9 +91,11 @@ Requires Node.js >= 16.14 (developed with Node 22) and **pnpm v9**:
 
 ```bash
 npm i -g pnpm@9   # if pnpm is not installed
-pnpm i
 pnpm run build    # outputs dist/index.js
 ```
+
+The backend is plain Python (loader-provided); `websockets` is
+vendored in `py_modules/`, so no pip install is needed at runtime.
 
 ## Known limitations
 
@@ -77,9 +103,9 @@ pnpm run build    # outputs dist/index.js
 - Text pasted into the field and text typed on a physical keyboard are
   not mirrored.
 - The bar shows the latest ~140 characters of the current session.
-- Internal hooks (React fiber, manager signal, method names) follow
-  the current Steam client internals; a future Steam update may
-  require adjustments.
+- Internal hooks (DevTools endpoint, React fiber, manager signal,
+  method names) follow the current Steam client internals; a future
+  Steam update may require adjustments.
 
 ## Roadmap to the Decky store
 
@@ -93,3 +119,5 @@ pnpm run build    # outputs dist/index.js
 
 BSD-3-Clause. See [LICENSE](LICENSE) (the original Decky plugin
 template license notice is preserved at the bottom of that file).
+Vendored `websockets`/`typing_extensions` keep their own licenses
+inside `py_modules/`.
