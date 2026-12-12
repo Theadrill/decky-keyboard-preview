@@ -1,0 +1,11 @@
+{
+  "name": "Keyboard Preview",
+  "author": "Theadrill",
+  "flags": [],
+  "api_version": 1,
+  "publish": {
+    "tags": ["keyboard", "accessibility", "input"],
+    "description": "Shows a live preview of the text typed on the Steam on-screen keyboard, attached to the keyboard edge and themed with the active keyboard skin or CSS Loader theme.",
+    "image": "https://opengraph.githubassets.com/1/Theadrill/decky-keyboard-preview"
+  }
+}
