@@ -445,6 +445,7 @@ class _Injector:
             raise
         with self._lock:
             self._conns[t["id"]] = conn
+            self.last_error = ""
         decky.logger.info(
             "Keyboard Preview: injected into target %s", (t.get("title") or "?")[:40]
         )
