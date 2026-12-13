@@ -34,7 +34,7 @@ CDP_HTTP = "http://127.0.0.1:8080/json"
 INSTALLER_JS = r'''(() => {
   if (window.__kpvInstalled) return 'already-installed';
   window.__kpvInstalled = true;
-  var S = { buf:'', bar:null, panel:null, hooked:false, mode:'waiting...', handles:[], timer:null,
+  var S = { buf:'', caret:0, bar:null, panel:null, hooked:false, mode:'waiting...', handles:[], timer:null,
             suppress:0, compInstance:null, origForward:null, stackFilterHits:0, lastE:null, lastTs:0 };
   function popGrapheme(s){
     try{
@@ -43,6 +43,14 @@ INSTALLER_JS = r'''(() => {
       parts.pop();
       return parts.map(function(x){ return x.segment; }).join('');
     }catch(e){ return s.slice(0,-1); }
+  }
+  function graphemesOf(s){
+    try{
+      var Seg = Intl.Segmenter;
+      var out = [];
+      new Seg(undefined, {granularity:'grapheme'}).segment(s).forEach(function(p){ out.push(p.segment); });
+      return out;
+    }catch(e){ return s.split(''); }
   }
   function apply(e){
     if (typeof e !== 'string' || !e) return;
@@ -60,19 +68,70 @@ INSTALLER_JS = r'''(() => {
     var nowTs = Date.now();
     if (e !== 'Backspace' && e === S.lastE && (nowTs - S.lastTs) < 50) return;
     S.lastE = e; S.lastTs = nowTs;
-    if (e === 'Backspace') S.buf = popGrapheme(S.buf);
-    else if (e === 'Enter') S.buf += '\n';
-    else if (e === 'Tab') S.buf += '\t';
-    else if (e.indexOf('Arrow') === 0) {}
-    else if (e.indexOf('VK') !== 0 && e.indexOf('SwitchKeys') !== 0) S.buf += e;
-    if (S.buf.length > 2000) S.buf = S.buf.slice(-2000);
+    var G = graphemesOf(S.buf);
+    if (S.caret > G.length) S.caret = G.length;
+    if (S.caret < 0) S.caret = 0;
+    if (e === 'Backspace'){
+      if (S.caret > 0){ G.splice(S.caret - 1, 1); S.caret--; S.buf = G.join(''); }
+    } else if (e === 'Enter' || e === 'Tab') {
+      G.splice(S.caret, 0, e === 'Enter' ? '\n' : '\t');
+      S.caret++; S.buf = G.join('');
+    } else if (e === 'ArrowLeft') {
+      if (S.caret > 0) S.caret--;
+    } else if (e === 'ArrowRight') {
+      if (S.caret < G.length) S.caret++;
+    } else if (e === 'ArrowUp' || e === 'ArrowDown') {
+      var starts = [0];
+      for (var i = 0; i < G.length; i++) if (G[i] === '\n') starts.push(i + 1);
+      var line = 0;
+      for (var j = 0; j < starts.length; j++) if (starts[j] <= S.caret) line = j;
+      var col = S.caret - starts[line];
+      if (e === 'ArrowUp') {
+        if (line === 0) S.caret = 0;
+        else {
+          var prevLen = (starts[line] - 1) - starts[line - 1];
+          S.caret = starts[line - 1] + Math.min(col, prevLen);
+        }
+      } else {
+        if (line >= starts.length - 1) S.caret = G.length;
+        else {
+          var nextStart = starts[line + 1];
+          var nextEnd = (line + 2 < starts.length) ? starts[line + 2] - 1 : G.length;
+          S.caret = nextStart + Math.min(col, nextEnd - nextStart);
+        }
+      }
+    } else if (e.indexOf('VK') !== 0 && e.indexOf('SwitchKeys') !== 0) {
+      var parts = graphemesOf(e);
+      var args = [S.caret, 0].concat(parts);
+      G.splice.apply(G, args);
+      S.caret += parts.length;
+      S.buf = G.join('');
+    }
+    if (S.buf.length > 2000){
+      S.buf = S.buf.slice(-2000);
+      var n = graphemesOf(S.buf).length;
+      if (S.caret > n) S.caret = n;
+    }
     render();
   }
   function render(){
     if (!S.bar) return;
-    var txt = S.buf.replace(/\n/g, '\u23CE');
-    if (txt.length > 140) txt = '\u2026' + txt.slice(-139);
-    var el = S.bar.querySelector('.kpv-text'); if (el) el.textContent = txt;
+    var G = graphemesOf(S.buf);
+    if (S.caret > G.length) S.caret = G.length;
+    if (S.caret < 0) S.caret = 0;
+    var WIN = 140;
+    var start = 0;
+    if (G.length > WIN){
+      start = Math.min(Math.max(S.caret - 70, 0), G.length - WIN);
+      if (S.caret >= start + WIN) start = S.caret - WIN + 1;
+      if (start < 0) start = 0;
+    }
+    var before = G.slice(start, S.caret).join('').replace(/\n/g, '\u23CE');
+    var after = G.slice(S.caret, start + WIN).join('').replace(/\n/g, '\u23CE');
+    if (start > 0) before = '\u2026' + before;
+    if (start + WIN < G.length) after = after + '\u2026';
+    var bEl = S.bar.querySelector('.kpv-before'); if (bEl) bEl.textContent = before;
+    var aEl = S.bar.querySelector('.kpv-after'); if (aEl) aEl.textContent = after;
     var md = S.bar.querySelector('.kpv-mode'); if (md) md.textContent = S.mode;
   }
   function findPanel(){
@@ -124,7 +183,7 @@ INSTALLER_JS = r'''(() => {
       if (hookedMgr){
         t.mgr.__kpvRegistered = true; S.registeredMgr = t.mgr;
         if (t.mgr.OnActiveElementChanged)
-          reg(t.mgr.OnActiveElementChanged, function(){ S.buf=''; render(); });
+          reg(t.mgr.OnActiveElementChanged, function(){ S.buf=''; S.caret=0; render(); });
       }
     } else if (t.mgr && t.mgr.__kpvRegistered) {
       hookedMgr = true; // already feeding a preview; never register twice
@@ -185,17 +244,17 @@ INSTALLER_JS = r'''(() => {
     var p = findPanel();
     if (!p){
       if (S.bar){ S.bar.remove(); S.bar = null; }
-      S.panel = null; S.hooked = false; S.buf = '';
+      S.panel = null; S.hooked = false; S.buf = ''; S.caret = 0;
       return;
     }
     if (S.panel !== p){
-      S.panel = p; S.hooked = false; S.buf = '';
+      S.panel = p; S.hooked = false; S.buf = ''; S.caret = 0;
       if (S.bar){ S.bar.remove(); S.bar = null; }
     }
     if (!S.bar){
       var d = document.createElement('div');
       d.id = 'kbd-preview';
-      d.innerHTML = '<span style="opacity:.55;margin-right:8px">\u270E</span><span class="kpv-text" style="white-space:nowrap"></span><span class="kpv-caret" style="display:inline-block;width:2px;height:1em;background:#fff;vertical-align:-2px;margin-left:1px"></span><span class="kpv-mode" style="position:absolute;right:8px;top:3px;font-size:9px;opacity:.45"></span>';
+      d.innerHTML = '<span style="opacity:.55;margin-right:8px">\u270E</span><span class="kpv-before" style="white-space:nowrap"></span><span class="kpv-caret" style="display:inline-block;width:2px;height:1em;background:#fff;vertical-align:-2px;margin-left:1px"></span><span class="kpv-after" style="white-space:nowrap"></span><span class="kpv-mode" style="position:absolute;right:8px;top:3px;font-size:9px;opacity:.45"></span>';
       d.style.cssText = 'position:fixed;z-index:2147483647;pointer-events:none;line-height:1.5;padding:5px 10px 6px;overflow:hidden;box-sizing:border-box;backdrop-filter:blur(6px);background:rgba(8,10,14,.90);color:#fff;font-family:inherit';
       document.body.appendChild(d);
       S.bar = d;
