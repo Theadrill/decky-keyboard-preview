@@ -35,7 +35,7 @@ INSTALLER_JS = r'''(() => {
   if (window.__kpvInstalled) return 'already-installed';
   window.__kpvInstalled = true;
   var S = { buf:'', bar:null, panel:null, hooked:false, mode:'waiting...', handles:[], timer:null,
-            suppress:0, compInstance:null, origForward:null, stackFilterHits:0 };
+            suppress:0, compInstance:null, origForward:null, stackFilterHits:0, lastE:null, lastTs:0 };
   function popGrapheme(s){
     try{
       var Seg = Intl.Segmenter;
@@ -51,6 +51,15 @@ INSTALLER_JS = r'''(() => {
       var st = (new Error()).stack || '';
       if (st.indexOf('OnForwardKeyEvent') >= 0){ S.stackFilterHits++; return; }
     }catch(err){}
+    // Hybrid-input safeguard: with the OSK open, a physical keystroke can
+    // be dispatched twice through OSK-side routes (input simulator + direct
+    // key event). The native commit path dedupes downstream (field stays
+    // single); mirror that here for identical chars arriving <50ms apart.
+    // Legit OSK repeats (touch taps, gamepad repeat) are far slower, and
+    // held Backspace is exempt.
+    var nowTs = Date.now();
+    if (e !== 'Backspace' && e === S.lastE && (nowTs - S.lastTs) < 50) return;
+    S.lastE = e; S.lastTs = nowTs;
     if (e === 'Backspace') S.buf = popGrapheme(S.buf);
     else if (e === 'Enter') S.buf += '\n';
     else if (e === 'Tab') S.buf += '\t';
