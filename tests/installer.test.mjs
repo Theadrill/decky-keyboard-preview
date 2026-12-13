@@ -39,9 +39,9 @@ function makeCtx() {
     handles: [], timer: null, suppress: 0, compInstance: null,
     origForward: null, stackFilterHits: 0, lastE: null, lastTs: 0,
   };
-  const factory = new Function('S', graphemesSrc + applySrc + renderSrc + '\nreturn { apply, render, graphemesOf };');
+  const factory = new Function('S', graphemesSrc + applySrc + renderSrc + '\nreturn { apply, render, graphemesOf, insertAtCaret: typeof insertAtCaret === "function" ? insertAtCaret : null };');
   const fns = factory(S);
-  return { S, spans, apply: fns.apply, render: fns.render };
+  return { S, spans, apply: fns.apply, render: fns.render, insertAtCaret: fns.insertAtCaret };
 }
 
 let pass = 0, fail = 0;
@@ -132,6 +132,17 @@ function type(ctx, str) { for (const ch of str) { tick(); ctx.apply(ch); } }
   const b = c.spans['.kpv-before'].textContent, a = c.spans['.kpv-after'].textContent;
   check('window ellipsis both sides', b.startsWith('\u2026') && a.endsWith('\u2026'), `b=${b.length} a=${a.length}`);
   check('window split lengths', b.length === 71 && a.length === 71, `b=${b.length} a=${a.length}`);
+}
+
+// 10. paste insert at caret (bypasses typing dedupe by design)
+{
+  const c = makeCtx();
+  type(c, 'ab');
+  tick(); c.apply('ArrowLeft');
+  c.insertAtCaret('XYZ');
+  check('paste insert mid-text', c.S.buf === 'aXYZb' && c.S.caret === 4, `buf=${c.S.buf} caret=${c.S.caret}`);
+  c.insertAtCaret('aa');
+  check('paste keeps repeated chars', c.S.buf === 'aXYZaa' + 'b' && c.S.caret === 6, `buf=${c.S.buf} caret=${c.S.caret}`);
 }
 
 Date.now = realNow;

@@ -37,6 +37,13 @@ In-page, the installer:
   `OnForwardKeyEvent` (physical keyboard forwarded through IBus/Steam
   IM) are suppressed. Only OSK-originated typing (`TypeKeyInternal`:
   touch, gamepad, mouse on the keys) reaches the preview.
+- Paste mirroring: the OSK paste key synthesizes Ctrl+V natively and
+  bypasses the dispatch path, so the installer wraps
+  `SendClientPasteCommand` and mirrors the clipboard text at the
+  caret via `navigator.clipboard.readText()`. The backend grants
+  clipboard-read for Steam's own loopback origin via CDP
+  (`Browser.grantPermissions`) at startup; if unavailable, pastes
+  are simply not mirrored.
 - Samples the panel's computed styles every tick (used background,
   `--foreground-color`, `--key-*`, fonts), so the bar follows Steam
   keyboard skins and Decky/CSS-Loader themes indirectly — including
@@ -100,8 +107,8 @@ vendored in `py_modules/`, so no pip install is needed at runtime.
 ## Known limitations
 
 - Mirrors OSK-typed text only, by design (see above).
-- Text pasted into the field and text typed on a physical keyboard are
-  not mirrored.
+- Text typed on a physical keyboard is not mirrored (by design);
+  pasted text is mirrored only when clipboard access is available.
 - The bar shows the latest ~140 characters of the current session.
 - Internal hooks (DevTools endpoint, React fiber, manager signal,
   method names) follow the current Steam client internals; a future

@@ -52,6 +52,23 @@ INSTALLER_JS = r'''(() => {
       return out;
     }catch(e){ return s.split(''); }
   }
+  function insertAtCaret(str){
+    if (typeof str !== 'string' || !str) return;
+    var G = graphemesOf(S.buf);
+    if (S.caret > G.length) S.caret = G.length;
+    if (S.caret < 0) S.caret = 0;
+    var parts = graphemesOf(str);
+    var args = [S.caret, 0].concat(parts);
+    G.splice.apply(G, args);
+    S.caret += parts.length;
+    S.buf = G.join('');
+    if (S.buf.length > 2000){
+      S.buf = S.buf.slice(-2000);
+      var n = graphemesOf(S.buf).length;
+      if (S.caret > n) S.caret = n;
+    }
+    render();
+  }
   function apply(e){
     if (typeof e !== 'string' || !e) return;
     if (S.suppress > 0) return;
@@ -101,11 +118,8 @@ INSTALLER_JS = r'''(() => {
         }
       }
     } else if (e.indexOf('VK') !== 0 && e.indexOf('SwitchKeys') !== 0) {
-      var parts = graphemesOf(e);
-      var args = [S.caret, 0].concat(parts);
-      G.splice.apply(G, args);
-      S.caret += parts.length;
-      S.buf = G.join('');
+      insertAtCaret(e);
+      return;
     }
     if (S.buf.length > 2000){
       S.buf = S.buf.slice(-2000);
@@ -189,6 +203,28 @@ INSTALLER_JS = r'''(() => {
       hookedMgr = true; // already feeding a preview; never register twice
     }
     if (hookedMgr){
+      // Paste mirroring: SendClientPasteCommand synthesizes Ctrl+V natively
+      // and bypasses DispatchKeypress; mirror the clipboard text at the caret.
+      try {
+        var MCtor = t.mgr.constructor;
+        if (MCtor && MCtor.prototype && typeof MCtor.prototype.SendClientPasteCommand === 'function' && !MCtor.__kpvPasteWrapped) {
+          MCtor.__kpvPasteWrapped = true;
+          S.pasteCtor = MCtor;
+          S.origPaste = MCtor.prototype.SendClientPasteCommand;
+          var origPaste = S.origPaste;
+          MCtor.prototype.SendClientPasteCommand = function () {
+            var rr = origPaste.apply(this, arguments);
+            try {
+              if (navigator.clipboard && navigator.clipboard.readText) {
+                navigator.clipboard.readText().then(function (txt) {
+                  if (txt) insertAtCaret(txt);
+                }).catch(function () { /* permission/focus unavailable: paste unmirrored */ });
+              }
+            } catch (e2) {}
+            return rr;
+          };
+        }
+      } catch (e) {}
       if (t.inst && !t.inst.__kpvWrapped){
         var orig = t.inst.OnForwardKeyEvent;
         t.inst.__kpvWrapped = true;
@@ -276,6 +312,12 @@ INSTALLER_JS = r'''(() => {
     S.handles.forEach(function(h){ try{ if (h && h.Unregister) h.Unregister(); }catch(e){} });
     try{ if (S.registeredMgr) delete S.registeredMgr.__kpvRegistered; }catch(e){}
     try{
+      if (S.pasteCtor && S.origPaste){
+        S.pasteCtor.prototype.SendClientPasteCommand = S.origPaste;
+        delete S.pasteCtor.__kpvPasteWrapped;
+      }
+    }catch(e){}
+    try{
       if (S.compInstance && S.origForward){
         S.compInstance.OnForwardKeyEvent = S.origForward;
         delete S.compInstance.__kpvWrapped;
@@ -302,6 +344,7 @@ class _Injector:
         self._conns = {}  # target_id -> {"ws", "sig", "script_id", "next_id"}
         self.enabled = False
         self.last_error = ""
+        self._clip_ok = False
 
     # -- settings persistence (plugin settings dir, per Decky conventions) --
     def _settings_path(self):
@@ -433,8 +476,58 @@ class _Injector:
             except Exception:
                 pass
 
+    def _grant_clipboard_once(self):
+        # Best-effort: allow clipboard-read for Steam's own loopback origin
+        # so the in-page installer can mirror VKPaste text into the preview.
+        # Harmless if unsupported (on this CEF build readText works either way).
+        try:
+            from websockets.sync.client import connect as ws_connect
+
+            with urllib.request.urlopen(
+                "http://127.0.0.1:8080/json/version", timeout=3
+            ) as resp:
+                version = json.load(resp)
+            url = version.get("webSocketDebuggerUrl")
+            if not url:
+                return False
+            ws = ws_connect(url, open_timeout=5, close_timeout=2)
+            try:
+                ws.send(
+                    json.dumps(
+                        {
+                            "id": 1,
+                            "method": "Browser.grantPermissions",
+                            "params": {
+                                "origin": "https://steamloopback.host",
+                                "permissions": ["clipboardReadWrite"],
+                            },
+                        }
+                    )
+                )
+                msg = json.loads(ws.recv(timeout=10))
+                if "error" in msg:
+                    decky.logger.warning(
+                        "Clipboard permission grant refused: %s", msg["error"]
+                    )
+                    return False
+                else:
+                    decky.logger.info(
+                        "Clipboard permission granted for Steam loopback origin"
+                    )
+                    return True
+            finally:
+                try:
+                    ws.close()
+                except Exception:
+                    pass
+        except Exception as e:
+            decky.logger.warning("Clipboard permission grant attempt failed: %s", e)
+            return False
+
     def _loop(self):
         while not self._stop.is_set():
+            if not self._clip_ok:
+                self._clip_ok = bool(self._grant_clipboard_once())
             try:
                 with urllib.request.urlopen(CDP_HTTP, timeout=3) as resp:
                     targets = json.load(resp)
