@@ -290,7 +290,7 @@ INSTALLER_JS = r'''(() => {
     if (!S.bar){
       var d = document.createElement('div');
       d.id = 'kbd-preview';
-      d.innerHTML = '<span style="opacity:.55;margin-right:8px">\u270E</span><span class="kpv-before" style="white-space:nowrap"></span><span class="kpv-caret" style="display:inline-block;width:2px;height:1em;background:#fff;vertical-align:-2px;margin-left:1px"></span><span class="kpv-after" style="white-space:nowrap"></span><span class="kpv-mode" style="position:absolute;right:8px;top:3px;font-size:9px;opacity:.45"></span>';
+      d.innerHTML = '<span style="opacity:.55;margin-right:8px">\u270E</span><span class="kpv-before" style="white-space:nowrap"></span><span class="kpv-caret" style="display:inline-block;width:2px;height:1em;background:#fff;vertical-align:-2px;margin-left:1px"></span><span class="kpv-after" style="white-space:nowrap"></span>';
       d.style.cssText = 'position:fixed;z-index:2147483647;pointer-events:none;line-height:1.5;padding:5px 10px 6px;overflow:hidden;box-sizing:border-box;backdrop-filter:blur(6px);background:rgba(8,10,14,.90);color:#fff;font-family:inherit';
       document.body.appendChild(d);
       S.bar = d;
