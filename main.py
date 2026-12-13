@@ -119,8 +119,12 @@ INSTALLER_JS = r'''(() => {
     if (S.hooked || !S.panel) return;
     var t = findHookTargets(S.panel);
     var hookedMgr = false;
-    if (t.mgr && t.mgr.OnTextEntered){
+    if (t.mgr && t.mgr.OnTextEntered && !t.mgr.__kpvRegistered){
       hookedMgr = reg(t.mgr.OnTextEntered, apply);
+      if (hookedMgr){ t.mgr.__kpvRegistered = true; S.registeredMgr = t.mgr; }
+    } else if (t.mgr && t.mgr.__kpvRegistered) {
+      hookedMgr = true; // already feeding a preview; never register twice
+    }
       if (hookedMgr && t.mgr.OnActiveElementChanged)
         reg(t.mgr.OnActiveElementChanged, function(){ S.buf=''; render(); });
     }
@@ -210,6 +214,7 @@ INSTALLER_JS = r'''(() => {
     clearInterval(S.timer);
     window.removeEventListener('resize', positionBar);
     S.handles.forEach(function(h){ try{ if (h && h.Unregister) h.Unregister(); }catch(e){} });
+    try{ if (S.registeredMgr) delete S.registeredMgr.__kpvRegistered; }catch(e){}
     try{
       if (S.compInstance && S.origForward){
         S.compInstance.OnForwardKeyEvent = S.origForward;
@@ -274,13 +279,14 @@ class _Injector:
         self._save_pref(True)
         decky.logger.info("Keyboard Preview injector started")
 
-    def stop(self):
+    def stop(self, save_pref=True):
         with self._lock:
             if not self.enabled:
                 return
             self.enabled = False
             self._stop.set()
-        self._save_pref(False)
+        if save_pref:
+            self._save_pref(False)
         self._uninstall_all()
         decky.logger.info("Keyboard Preview injector stopped")
 
@@ -417,10 +423,12 @@ class Plugin:
         decky.logger.info("Keyboard Preview backend ready (CDP injector).")
 
     async def _unload(self):
-        _injector.stop()
+        # Do not persist "disabled" here: loader restarts (updates,
+        # reboots) must not flip the user's saved preference off.
+        _injector.stop(save_pref=False)
 
     async def _uninstall(self):
-        _injector.stop()
+        _injector.stop(save_pref=False)
 
     async def get_status(self):
         return _injector.status()
