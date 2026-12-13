@@ -113,6 +113,13 @@ vendored in `py_modules/`, so no pip install is needed at runtime.
 - Internal hooks (DevTools endpoint, React fiber, manager signal,
   method names) follow the current Steam client internals; a future
   Steam update may require adjustments.
+- The Steam client does not expose the target field's existing
+  content or type (verified against the raw native activation
+  message: it carries only controller index, dismiss/chord flags,
+  app id and optional geometry). The preview therefore mirrors only
+  text typed during the current keyboard session, and password
+  fields cannot be detected — typed characters are mirrored there
+  too, like in any other field.
 
 ## Roadmap to the Decky store
 
