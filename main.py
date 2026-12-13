@@ -121,12 +121,13 @@ INSTALLER_JS = r'''(() => {
     var hookedMgr = false;
     if (t.mgr && t.mgr.OnTextEntered && !t.mgr.__kpvRegistered){
       hookedMgr = reg(t.mgr.OnTextEntered, apply);
-      if (hookedMgr){ t.mgr.__kpvRegistered = true; S.registeredMgr = t.mgr; }
+      if (hookedMgr){
+        t.mgr.__kpvRegistered = true; S.registeredMgr = t.mgr;
+        if (t.mgr.OnActiveElementChanged)
+          reg(t.mgr.OnActiveElementChanged, function(){ S.buf=''; render(); });
+      }
     } else if (t.mgr && t.mgr.__kpvRegistered) {
       hookedMgr = true; // already feeding a preview; never register twice
-    }
-      if (hookedMgr && t.mgr.OnActiveElementChanged)
-        reg(t.mgr.OnActiveElementChanged, function(){ S.buf=''; render(); });
     }
     if (hookedMgr){
       if (t.inst && !t.inst.__kpvWrapped){
@@ -323,11 +324,17 @@ class _Injector:
                 conn, "Page.addScriptToEvaluateOnNewDocument", {"source": INSTALLER_JS}
             )
             conn["script_id"] = r.get("identifier")
-            self._send(
+            ev = self._send(
                 conn,
                 "Runtime.evaluate",
                 {"expression": INSTALLER_JS, "returnByValue": True},
             )
+            if ev.get("exceptionDetails"):
+                decky.logger.warning(
+                    "Keyboard Preview installer JS error in %s: %s",
+                    (t.get("title") or "?")[:40],
+                    str(ev["exceptionDetails"])[:200],
+                )
         except Exception:
             try:
                 ws.close()
