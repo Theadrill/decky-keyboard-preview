@@ -120,6 +120,10 @@ vendored in `py_modules/`, so no pip install is needed at runtime.
   text typed during the current keyboard session, and password
   fields cannot be detected — typed characters are mirrored there
   too, like in any other field.
+- The preview caret starts at the end of the session buffer; the
+  field's pre-existing text and caret position are not exposed.
+- Tested on the SteamOS Stable channel only; the Beta channel is
+  untested.
 
 ## Roadmap to the Decky store
 
@@ -128,6 +132,19 @@ vendored in `py_modules/`, so no pip install is needed at runtime.
 3. Open a PR on
    [SteamDeckHomebrew/decky-plugin-database](https://github.com/SteamDeckHomebrew/decky-plugin-database)
    adding this repo as a submodule under `plugins/decky-keyboard-preview`.
+
+## Credits
+
+- Built on the official
+  [decky-plugin-template](https://github.com/SteamDeckHomebrew/decky-plugin-template)
+  and [Decky Loader](https://github.com/SteamDeckHomebrew/decky-loader)
+  by SteamDeckHomebrew.
+- The backend DevTools-injection architecture follows the precedent
+  of [CSS Loader](https://github.com/suchmememanyskill/decky-css-loader),
+  whose backend reaches Steam windows (including the Game Mode
+  keyboard) through the same per-target injection mechanism.
+- `websockets` is vendored under `py_modules/` (BSD-3-Clause; see
+  its license file there).
 
 ## License
 
