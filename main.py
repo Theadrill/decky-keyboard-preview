@@ -35,7 +35,7 @@ INSTALLER_JS = r'''(() => {
   if (window.__kpvInstalled) return 'already-installed';
   window.__kpvInstalled = true;
   var S = { buf:'', caret:0, bar:null, panel:null, hooked:false, mode:'waiting...', handles:[], timer:null,
-            suppress:0, compInstance:null, origForward:null, stackFilterHits:0, lastE:null, lastTs:0 };
+            suppress:0, compInstance:null, origForward:null, stackFilterHits:0, lastE:null, lastTs:0, viewPx:0 };
   function popGrapheme(s){
     try{
       var Seg = Intl.Segmenter;
@@ -133,20 +133,29 @@ INSTALLER_JS = r'''(() => {
     var G = graphemesOf(S.buf);
     if (S.caret > G.length) S.caret = G.length;
     if (S.caret < 0) S.caret = 0;
-    var WIN = 140;
-    var start = 0;
-    if (G.length > WIN){
-      start = Math.min(Math.max(S.caret - 70, 0), G.length - WIN);
-      if (S.caret >= start + WIN) start = S.caret - WIN + 1;
-      if (start < 0) start = 0;
-    }
-    var before = G.slice(start, S.caret).join('').replace(/\n/g, '\u23CE');
-    var after = G.slice(S.caret, start + WIN).join('').replace(/\n/g, '\u23CE');
-    if (start > 0) before = '\u2026' + before;
-    if (start + WIN < G.length) after = after + '\u2026';
+    var before = G.slice(0, S.caret).join('').replace(/\n/g, '\u23CE');
+    var after = G.slice(S.caret).join('').replace(/\n/g, '\u23CE');
     var bEl = S.bar.querySelector('.kpv-before'); if (bEl) bEl.textContent = before;
     var aEl = S.bar.querySelector('.kpv-after'); if (aEl) aEl.textContent = after;
     var md = S.bar.querySelector('.kpv-mode'); if (md) md.textContent = S.mode;
+    // Single-line horizontal scrolling: the whole buffer lives on one
+    // nowrap line inside .kpv-scroller; translate it so the caret
+    // stays visible, scrolling back when the caret moves left.
+    var sc = S.bar.querySelector('.kpv-scroller');
+    var icon = S.bar.querySelector('.kpv-icon');
+    if (sc && bEl){
+      var iconW = icon ? icon.offsetWidth + 8 : 0;
+      var visW = Math.max(50, (S.bar.clientWidth || 0) - 20 - iconW);
+      var caretX = bEl.offsetWidth + 1;
+      var view = S.viewPx || 0;
+      if (caretX < view + 48) view = Math.max(0, caretX - 48);
+      else if (caretX > view + visW - 48) view = caretX - visW + 48;
+      var maxScroll = Math.max(0, (sc.offsetWidth || 0) - visW);
+      if (view > maxScroll) view = maxScroll;
+      if (view < 0) view = 0;
+      S.viewPx = view;
+      sc.style.transform = 'translateX(' + (-view) + 'px)';
+    }
   }
   function findPanel(){
     var k = document.querySelector('[data-key]');
@@ -290,8 +299,8 @@ INSTALLER_JS = r'''(() => {
     if (!S.bar){
       var d = document.createElement('div');
       d.id = 'kbd-preview';
-      d.innerHTML = '<span style="opacity:.55;margin-right:8px">\u270E</span><span class="kpv-before" style="white-space:nowrap"></span><span class="kpv-caret" style="display:inline-block;width:2px;height:1em;background:#fff;vertical-align:-2px;margin-left:1px"></span><span class="kpv-after" style="white-space:nowrap"></span>';
-      d.style.cssText = 'position:fixed;z-index:2147483647;pointer-events:none;line-height:1.5;padding:5px 10px 6px;overflow:hidden;box-sizing:border-box;backdrop-filter:blur(6px);background:rgba(8,10,14,.90);color:#fff;font-family:inherit';
+      d.innerHTML = '<span class="kpv-icon" style="opacity:.55;margin-right:8px">\u270E</span><span class="kpv-scroller" style="display:inline-block;white-space:nowrap;will-change:transform"><span class="kpv-before"></span><span class="kpv-caret" style="display:inline-block;width:2px;height:1em;background:#fff;vertical-align:-2px;margin-left:1px"></span><span class="kpv-after"></span></span>';
+      d.style.cssText = 'position:fixed;z-index:2147483647;pointer-events:none;line-height:1.5;padding:5px 10px 6px;overflow:hidden;white-space:nowrap;box-sizing:border-box;backdrop-filter:blur(6px);background:rgba(8,10,14,.90);color:#fff;font-family:inherit';
       document.body.appendChild(d);
       S.bar = d;
       var st = document.createElement('style');

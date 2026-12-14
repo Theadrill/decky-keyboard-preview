@@ -32,12 +32,23 @@ function makeCtx() {
     '.kpv-after': { textContent: '' },
     '.kpv-mode': { textContent: '' },
     '.kpv-caret': { style: {} },
+    '.kpv-scroller': { style: {}, offsetWidth: 0 },
+    '.kpv-icon': { style: {}, offsetWidth: 20 },
   };
-  const bar = { querySelector: (s) => spans[s] || null, style: {} };
+  // Fake layout metrics: 10px per char, scroller wraps the full text.
+  for (const key of ['.kpv-before', '.kpv-after']) {
+    Object.defineProperty(spans[key], 'offsetWidth', {
+      get() { return spans[key].textContent.length * 10; },
+    });
+  }
+  Object.defineProperty(spans['.kpv-scroller'], 'offsetWidth', {
+    get() { return spans['.kpv-before'].offsetWidth + spans['.kpv-after'].offsetWidth + 3; },
+  });
+  const bar = { querySelector: (s) => spans[s] || null, style: {}, clientWidth: 220 };
   const S = {
     buf: '', caret: 0, bar, panel: null, hooked: false, mode: 'test',
     handles: [], timer: null, suppress: 0, compInstance: null,
-    origForward: null, stackFilterHits: 0, lastE: null, lastTs: 0,
+    origForward: null, stackFilterHits: 0, lastE: null, lastTs: 0, viewPx: 0,
   };
   const factory = new Function('S', graphemesSrc + applySrc + renderSrc + '\nreturn { apply, render, graphemesOf, insertAtCaret: typeof insertAtCaret === "function" ? insertAtCaret : null };');
   const fns = factory(S);
@@ -123,15 +134,34 @@ function type(ctx, str) { for (const ch of str) { tick(); ctx.apply(ch); } }
   OnForwardKeyEvent();
   check('stack filter blocks forward path', c.S.buf === '', 'got ' + c.S.buf);
 }
-// 9. long-text window around caret
+// 9. long text: single line, horizontal scroll follows the caret
 {
   const c = makeCtx();
+  const viewOf = () => {
+    const m = /translateX\((-?\d+)px\)/.exec(c.spans['.kpv-scroller'].style.transform || '');
+    return m ? -parseInt(m[1], 10) : -1;
+  };
+  const visW = 220 - 20 - 28; // clientWidth - padding - (icon 20 + margin 8)
   c.S.buf = 'a'.repeat(200);
-  c.S.caret = 100;
+  c.S.caret = 200;
   c.render();
   const b = c.spans['.kpv-before'].textContent, a = c.spans['.kpv-after'].textContent;
-  check('window ellipsis both sides', b.startsWith('\u2026') && a.endsWith('\u2026'), `b=${b.length} a=${a.length}`);
-  check('window split lengths', b.length === 71 && a.length === 71, `b=${b.length} a=${a.length}`);
+  check('long text not sliced', b.length === 200 && a.length === 0, `b=${b.length} a=${a.length}`);
+  const caretX = 200 * 10 + 1;
+  check('scrolled so caret visible at end', viewOf() > 0 && caretX >= viewOf() && caretX <= viewOf() + visW,
+    `view=${viewOf()} caretX=${caretX} visW=${visW}`);
+  // Caret back to the left: view scrolls back and caret stays visible.
+  c.S.caret = 10;
+  c.render();
+  const view2 = viewOf();
+  const caretX2 = 10 * 10 + 1;
+  check('scroll follows caret left', view2 >= 0 && view2 < 200 && caretX2 >= view2 && caretX2 <= view2 + visW,
+    `view2=${view2} caretX2=${caretX2}`);
+  // Short text: no scrolling.
+  const c2 = makeCtx();
+  type(c2, 'hello');
+  const m0 = /translateX\((-?\d+)px\)/.exec(c2.spans['.kpv-scroller'].style.transform || '');
+  check('short text no scroll', !!m0 && parseInt(m0[1], 10) === 0, `transform=${c2.spans['.kpv-scroller'].style.transform}`);
 }
 
 // 10. paste insert at caret (bypasses typing dedupe by design)
