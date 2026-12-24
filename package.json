@@ -1,6 +1,6 @@
 {
   "name": "decky-keyboard-preview",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Decky plugin that shows a live preview bar of the text typed on the Steam on-screen keyboard.",
   "type": "module",
   "scripts": {

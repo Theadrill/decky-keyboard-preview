@@ -411,12 +411,16 @@ class _Injector:
             }
 
     # -- CDP plumbing ----------------------------------------------------------
-    def _send(self, conn, method, params=None):
+    def _send(self, conn, method, params=None, timeout=10):
         conn["next_id"] += 1
         mid = conn["next_id"]
         conn["ws"].send(json.dumps({"id": mid, "method": method, "params": params or {}}))
+        deadline = time.monotonic() + timeout
         while True:
-            raw = conn["ws"].recv(timeout=10)
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError(f"{method} timed out")
+            raw = conn["ws"].recv(timeout=remaining)
             msg = json.loads(raw)
             if msg.get("id") == mid:
                 if "error" in msg:
@@ -426,7 +430,7 @@ class _Injector:
     def _inject_target(self, t):
         from websockets.sync.client import connect as ws_connect
 
-        ws = ws_connect(t["webSocketDebuggerUrl"], open_timeout=5, close_timeout=2)
+        ws = ws_connect(t["webSocketDebuggerUrl"], open_timeout=5, close_timeout=0.5)
         conn = {"ws": ws, "sig": t["id"] + "|" + t.get("url", ""), "script_id": None, "next_id": 0}
         try:
             self._send(conn, "Runtime.enable")
@@ -460,29 +464,41 @@ class _Injector:
         )
 
     def _uninstall_all(self):
+        # Stay well under Decky Loader's 5s stop budget even if CEF is
+        # unresponsive during a plugin update or shutdown.
+        deadline = time.monotonic() + 2.5
         with self._lock:
             conns = list(self._conns.values())
             self._conns.clear()
         for conn in conns:
+            rem = deadline - time.monotonic()
+            if rem > 0.05:
+                try:
+                    if conn.get("script_id"):
+                        self._send(
+                            conn,
+                            "Page.removeScriptToEvaluateOnNewDocument",
+                            {"identifier": conn["script_id"]},
+                            timeout=min(0.6, rem),
+                        )
+                except Exception:
+                    pass
+                rem = deadline - time.monotonic()
+                if rem > 0.05:
+                    try:
+                        self._send(
+                            conn,
+                            "Runtime.evaluate",
+                            {"expression": UNINSTALL_JS, "returnByValue": True},
+                            timeout=min(0.6, rem),
+                        )
+                    except Exception:
+                        pass
             try:
-                if conn.get("script_id"):
-                    self._send(
-                        conn,
-                        "Page.removeScriptToEvaluateOnNewDocument",
-                        {"identifier": conn["script_id"]},
-                    )
-            except Exception:
-                pass
-            try:
-                self._send(
-                    conn,
-                    "Runtime.evaluate",
-                    {"expression": UNINSTALL_JS, "returnByValue": True},
-                )
-            except Exception:
-                pass
-            try:
-                conn["ws"].close()
+                if deadline - time.monotonic() > 0.05:
+                    conn["ws"].close()
+                elif getattr(conn["ws"], "socket", None) is not None:
+                    conn["ws"].socket.close()
             except Exception:
                 pass
 
